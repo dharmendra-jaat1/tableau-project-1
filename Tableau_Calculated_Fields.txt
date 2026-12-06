@@ -1,0 +1,227 @@
+RETAIL PROFIT & CUSTOMER GROWTH DASHBOARD
+Tableau calculated-field library | Standard Sample Superstore (order-line grain)
+
+NAMING AND MODELING NOTES
+- The source grain is one product line on an order. Do not count rows as orders.
+- Use COUNTD([Order ID]) for orders and COUNTD([Customer ID]) for customers.
+- Create the calculations below as separate Tableau calculated fields. Names are shown in [square brackets] for readability; omit the square brackets around the field name when naming the calc.
+- The date-range controls are two Date parameters: p.Start Date and p.End Date. They avoid filtering away the previous period needed for growth calculations.
+- If the built-in sample source uses a different year-label convention, use its actual dates. Do not hardcode 2014–2017.
+
+1. CORE KPIs
+
+[Profit Margin]
+SUM([Profit]) / SUM([Sales])
+
+[Orders]
+COUNTD([Order ID])
+
+[Customers]
+COUNTD([Customer ID])
+
+[Average Order Value]
+IF COUNTD([Order ID]) = 0 THEN NULL
+ELSE SUM([Sales]) / COUNTD([Order ID])
+END
+
+2. CUSTOMER-LEVEL LOD CALCULATIONS
+
+[Customer Order Count]
+{ FIXED [Customer ID] : COUNTD([Order ID]) }
+
+[Repeat Customer Rate]
+IF COUNTD([Customer ID]) = 0 THEN NULL
+ELSE
+    COUNTD(IF [Customer Order Count] > 1 THEN [Customer ID] END)
+    / COUNTD([Customer ID])
+END
+
+[Customer Type]
+IF [Customer Order Count] > 1 THEN "Repeat" ELSE "One-time" END
+
+[Customer First Order Date]
+{ FIXED [Customer ID] : MIN([Order Date]) }
+
+[Customer First Order Month]
+DATETRUNC('month', [Customer First Order Date])
+
+[Customer First Order Year]
+DATETRUNC('year', [Customer First Order Date])
+
+[Customer Purchase Frequency]
+[Customer Order Count]
+
+3. DISCOUNT AND LOSS CALCULATIONS
+
+[Order Has Discount]
+{ FIXED [Order ID] : MAX(IIF([Discount] > 0, 1, 0)) }
+
+[Discounted Sales]
+SUM(IF [Order Has Discount] = 1 THEN [Sales] END)
+
+[Loss-Making Sales]
+SUM(IF [Profit] < 0 THEN [Sales] END)
+
+[Profitability Flag]
+IF SUM([Profit]) > 0 THEN "Profitable" ELSE "Loss-Making" END
+
+[Profitability Flag - Line]
+IF [Profit] > 0 THEN "Profitable" ELSE "Loss-Making" END
+
+[Discount Band]
+IF [Discount] = 0 THEN "No Discount"
+ELSEIF [Discount] <= 0.10 THEN "Low Discount (0–10%)"
+ELSEIF [Discount] <= 0.20 THEN "Medium Discount (>10–20%)"
+ELSE "High Discount (>20%)"
+END
+
+4. DATE-RANGE PARAMETERS AND COMPARABLE-PERIOD GROWTH
+Create p.Start Date and p.End Date as Date parameters. Set defaults to the first and last dates in the data. Add them to the dashboard as controls.
+
+[Selected Period Days]
+DATEDIFF('day', [p.Start Date], [p.End Date]) + 1
+
+[Current Period Sales]
+SUM(
+    IF [Order Date] >= [p.Start Date]
+       AND [Order Date] <= [p.End Date]
+    THEN [Sales] END
+)
+
+[Previous Period Sales]
+SUM(
+    IF [Order Date] >= DATEADD('day', -[Selected Period Days], [p.Start Date])
+       AND [Order Date] < [p.Start Date]
+    THEN [Sales] END
+)
+
+[Sales Growth %]
+IF [Previous Period Sales] = 0 THEN NULL
+ELSE [Current Period Sales] / [Previous Period Sales] - 1
+END
+
+[Current Period Profit]
+SUM(
+    IF [Order Date] >= [p.Start Date]
+       AND [Order Date] <= [p.End Date]
+    THEN [Profit] END
+)
+
+[Previous Period Profit]
+SUM(
+    IF [Order Date] >= DATEADD('day', -[Selected Period Days], [p.Start Date])
+       AND [Order Date] < [p.Start Date]
+    THEN [Profit] END
+)
+
+[Profit Growth %]
+IF [Previous Period Profit] = 0 THEN NULL
+ELSE [Current Period Profit] / [Previous Period Profit] - 1
+END
+
+[In Selected Period]
+[Order Date] >= [p.Start Date] AND [Order Date] <= [p.End Date]
+
+[Comparison Period Label]
+IF [In Selected Period] THEN "Selected Period"
+ELSEIF [Order Date] >= DATEADD('day', -[Selected Period Days], [p.Start Date])
+   AND [Order Date] < [p.Start Date]
+THEN "Previous Period"
+END
+
+IMPORTANT: Use [In Selected Period] as a filter only on sheets that do not need prior-period rows. On the growth/trend sheet, retain both selected and previous periods (filter [Comparison Period Label] to non-null). Otherwise a date filter will remove the comparison rows and growth becomes null or wrong.
+
+MONTHLY YEAR-OVER-YEAR TABLE-CALC ALTERNATIVE
+For a 12-month comparison on a continuous monthly timeline, create:
+
+[Sales YoY % - Monthly]
+IF LOOKUP(SUM([Sales]), -12) = 0 THEN NULL
+ELSE SUM([Sales]) / LOOKUP(SUM([Sales]), -12) - 1
+END
+
+[Profit YoY % - Monthly]
+IF LOOKUP(SUM([Profit]), -12) = 0 THEN NULL
+ELSE SUM([Profit]) / LOOKUP(SUM([Profit]), -12) - 1
+END
+
+Set Compute Using to Order Date (Month), address across months, and retain at least 12 months of prior data. Do not partition the calc by Year; the previous-year month must remain reachable. With arbitrary start/end dates, prefer the parameter-based exact-length comparison above.
+
+5. PARAMETER-DRIVEN MEASURE SWITCH
+Create p.Metric Selector (String, allowable values): Sales, Profit, Profit Margin, Quantity, Average Order Value.
+
+[Selected KPI]
+CASE [p.Metric Selector]
+WHEN "Sales" THEN SUM([Sales])
+WHEN "Profit" THEN SUM([Profit])
+WHEN "Profit Margin" THEN SUM([Profit]) / SUM([Sales])
+WHEN "Quantity" THEN SUM([Quantity])
+WHEN "Average Order Value" THEN SUM([Sales]) / COUNTD([Order ID])
+END
+
+6. TOP-N / BOTTOM-N PRODUCT RANKING
+Create p.Top N (Integer; default 10; minimum 1; maximum 100).
+
+[Top N Product Filter]
+RANK_DENSE(SUM([Profit]), 'desc') <= [p.Top N]
+
+[Bottom N Product Filter]
+RANK_DENSE(SUM([Profit]), 'asc') <= [p.Top N]
+
+Set Compute Using to Product Name. Use separate Top N and Bottom N sheets so the rankings do not compete for the same marks. For the dynamic metric switch, use RANK_DENSE([Selected KPI], 'desc') <= [p.Top N], and compute using Product Name.
+
+7. CUSTOMER CONCENTRATION AND COHORTS
+
+[Top 10% Customer Revenue Share]
+// Use on a view with one mark per Customer ID, sorted by Sales descending.
+WINDOW_SUM(
+    IF INDEX() <= CEILING(SIZE() * 0.10) THEN SUM([Sales]) END
+)
+/ WINDOW_SUM(SUM([Sales]))
+
+Compute Using: Customer ID. Do not apply a Top 10/Top 20 customer filter to this sheet; the denominator must include all customers in the selected analysis scope.
+
+[Months Since Acquisition]
+DATEDIFF('month', [Customer First Order Month], DATETRUNC('month', [Order Date]))
+
+[Customer Cohort Retention %]
+COUNTD([Customer ID])
+/ WINDOW_MAX(
+    IF MIN([Months Since Acquisition]) = 0 THEN COUNTD([Customer ID]) END
+)
+
+Compute Using: Months Since Acquisition; restart the table calculation for each Customer First Order Month cohort.
+
+[New Customer Flag]
+DATETRUNC('year', [Order Date]) = [Customer First Order Year]
+
+[New Customers]
+COUNTD(IF [New Customer Flag] THEN [Customer ID] END)
+
+[Existing Customers]
+COUNTD(IF NOT [New Customer Flag] THEN [Customer ID] END)
+
+8. OPTIONAL SUPPORTING FIELDS
+
+[Ship Lead Time Days]
+DATEDIFF('day', [Order Date], [Ship Date])
+
+[Average Discount]
+AVG([Discount])
+
+[Loss-Making Line Count]
+COUNT(IF [Profit] < 0 THEN 1 END)
+
+[Sales Target Variance]
+SUM([Sales]) - [p.Monthly Sales Target]
+
+[Profit Target Variance]
+SUM([Profit]) - [p.Monthly Profit Target]
+
+[Average Profit Margin Reference]
+WINDOW_AVG(SUM([Profit]) / SUM([Sales]))
+
+REFERENCE-LINE PARAMETERS
+Create p.Monthly Sales Target, p.Monthly Profit Target and p.Profit Margin Target as numeric parameters. Defaults should be set from approved leadership targets; do not invent target values. Add target reference lines to the monthly Sales and Profit views. On the margin trend use WINDOW_AVG(SUM([Profit])/SUM([Sales])) as the average margin reference; optionally add the approved margin target as a second line.
+
+LOD FILTER CAVEAT
+FIXED LOD expressions are evaluated before ordinary dimension filters. If you want a segment/region/date filter to redefine the LOD population, add that filter to Context or redesign the calculation at customer/order grain. The customer repeat classification above is intentionally lifetime / full-dataset unless you change that design.
